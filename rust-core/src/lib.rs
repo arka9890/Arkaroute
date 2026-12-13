@@ -168,7 +168,7 @@ pub extern "system" fn Java_com_example_omniroute_NativeBridge_restart<'a>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_omniroute_NativeBridge_statusJson<'a>(mut env: JNIEnv<'a>, _class: JObject<'a>) -> JString<'a> {
+pub extern "system" fn Java_com_example_omniroute_NativeBridge_statusJson<'a>(env: JNIEnv<'a>, _class: JObject<'a>) -> JString<'a> {
     env.new_string(status_json()).unwrap_or_else(|_| env.new_string("{\"status\":\"standby\"}").unwrap())
 }
 
@@ -178,8 +178,162 @@ pub extern "system" fn Java_com_example_omniroute_NativeBridge_health(_env: JNIE
     if http_health(port, 600) { 1 } else { 0 }
 }
 
+// ---------------------------------------------------------------------------
+// Logika murni yang dimigrasi dari Kotlin (dulu di OmniRouteKiller dan
+// ProotBootstrap). Input/output hanya String/int supaya batas JNI tetap kasar:
+// urusan File, /proc, Os.kill, dan rename folder tetap di Kotlin.
+// ---------------------------------------------------------------------------
+
+const SELF_PACKAGE: &str = "com.example.omniroute";
+const STRONG_MARKERS: [&str; 4] = [
+    "libproot.so",
+    "omniroute.mjs",
+    "node_modules/omniroute",
+    "bin/omniroute",
+];
+
+/// Padanan `OmniRouteKiller.matches` di Kotlin.
+fn cmdline_matches_omniroute(cmd: &str) -> bool {
+    // Jangan pernah cocokkan proses app ini sendiri.
+    if cmd.contains(SELF_PACKAGE) {
+        return false;
+    }
+    if STRONG_MARKERS.iter().any(|m| cmd.contains(m)) {
+        return true;
+    }
+    // Proses yang mengganti title jadi "omniroute (v16.4.2)".
+    cmd.trim_start().starts_with("omniroute")
+}
+
+/// Pilih folder staging `.omniroute-*` pertama yang lengkap.
+/// Format input (dari Kotlin): satu entri per baris, field dipisah tab:
+/// `<nama>\t<ada package.json 0/1>\t<ada bin/omniroute.mjs 0/1>`.
+fn select_complete_staging(entries: &str) -> String {
+    for line in entries.lines() {
+        let mut fields = line.split('\t');
+        let Some(name) = fields.next() else { continue };
+        if !name.starts_with(".omniroute-") {
+            continue;
+        }
+        if fields.next() == Some("1") && fields.next() == Some("1") {
+            return name.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Path guest entry CLI dari isi `package.json`: entry `bin` pertama,
+/// awalan `./` dibuang. String kosong kalau tidak ada (sama seperti jalur
+/// `error(...)` di Kotlin dulu).
+fn package_bin_guest_path(package_json: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(package_json) else {
+        return String::new();
+    };
+    let Some(bin) = value.get("bin").and_then(|b| b.as_object()) else {
+        return String::new();
+    };
+    let Some((_, rel)) = bin.iter().next() else {
+        return String::new();
+    };
+    let Some(rel) = rel.as_str() else {
+        return String::new();
+    };
+    let rel = rel.strip_prefix("./").unwrap_or(rel);
+    format!("/root/node/lib/node_modules/omniroute/{rel}")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_omniroute_NativeBridge_cmdlineMatches<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JObject<'a>,
+    cmd: JString<'a>,
+) -> jint {
+    if cmdline_matches_omniroute(&string_to_rust(&mut env, &cmd)) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_omniroute_NativeBridge_selectCompleteStaging<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JObject<'a>,
+    entries: JString<'a>,
+) -> JString<'a> {
+    let picked = select_complete_staging(&string_to_rust(&mut env, &entries));
+    env.new_string(picked).unwrap_or_else(|_| env.new_string("").unwrap())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_omniroute_NativeBridge_packageBinGuestPath<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JObject<'a>,
+    package_json: JString<'a>,
+) -> JString<'a> {
+    let path = package_bin_guest_path(&string_to_rust(&mut env, &package_json));
+    env.new_string(path).unwrap_or_else(|_| env.new_string("").unwrap())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_example_omniroute_NativeBridge_probeGitPull(_env: JNIEnv<'_>, _class: JObject<'_>) -> jint { 0 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_example_omniroute_NativeBridge_flushCache(_env: JNIEnv<'_>, _class: JObject<'_>) -> jint { 0 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmdline_matches_markers_and_title() {
+        assert!(cmdline_matches_omniroute("node node_modules/omniroute/bin/omniroute.mjs"));
+        assert!(cmdline_matches_omniroute("/data/data/x/libproot.so --rootfs"));
+        assert!(cmdline_matches_omniroute("omniroute (v16.4.2)"));
+        assert!(cmdline_matches_omniroute("  \t omniroute"));
+    }
+
+    #[test]
+    fn cmdline_never_matches_own_package_or_unrelated() {
+        // Package sendiri selalu ditolak, walau ada marker kuat.
+        assert!(!cmdline_matches_omniroute("com.example.omniroute node_modules/omniroute"));
+        assert!(!cmdline_matches_omniroute("/system/bin/app_process com.example.other"));
+        assert!(!cmdline_matches_omniroute(""));
+        assert!(!cmdline_matches_omniroute("xomniroute"));
+    }
+
+    #[test]
+    fn staging_picks_first_complete_prefixed_dir() {
+        let entries = ".omniroute-aaa\t1\t0\n\
+                       tempat-lain\t1\t1\n\
+                       .omniroute-bbb\t1\t1\n\
+                       .omniroute-ccc\t1\t1";
+        assert_eq!(select_complete_staging(entries), ".omniroute-bbb");
+    }
+
+    #[test]
+    fn staging_none_complete_is_empty() {
+        assert_eq!(select_complete_staging(""), "");
+        assert_eq!(select_complete_staging(".omniroute-aaa\t0\t1\nomniroute\t1\t1"), "");
+        assert_eq!(select_complete_staging("baris-rusak\n.omniroute-x\t1"), "");
+    }
+
+    #[test]
+    fn bin_guest_path_from_package_json() {
+        let json = r#"{"name":"omniroute","bin":{"omniroute":"bin/omniroute.mjs"}}"#;
+        assert_eq!(
+            package_bin_guest_path(json),
+            "/root/node/lib/node_modules/omniroute/bin/omniroute.mjs"
+        );
+        let json_dot = r#"{"bin":{"omniroute":"./bin/omniroute.mjs"}}"#;
+        assert_eq!(
+            package_bin_guest_path(json_dot),
+            "/root/node/lib/node_modules/omniroute/bin/omniroute.mjs"
+        );
+    }
+
+    #[test]
+    fn bin_guest_path_empty_when_missing_or_invalid() {
+        assert_eq!(package_bin_guest_path("{}"), "");
+        assert_eq!(package_bin_guest_path(r#"{"bin":{}}"#), "");
+        assert_eq!(package_bin_guest_path(r#"{"bin":"bin/omniroute.mjs"}"#), "");
+        assert_eq!(package_bin_guest_path(r#"{"bin":{"omniroute":{"main":"x"}}}"#), "");
+        assert_eq!(package_bin_guest_path("{bukan json"), "");
+    }
+}

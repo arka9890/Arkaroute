@@ -9,7 +9,6 @@ import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
-import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -374,11 +373,18 @@ object ProotBootstrap {
         val modulesDir = File(ProotRuntime.nodeRoot(c), "lib/node_modules")
         val pkgFile = File(modulesDir, "omniroute/package.json")
         if (!pkgFile.exists()) {
-            val staging = modulesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith(".omniroute-") } ?: emptyList()
-            val complete = staging.firstOrNull {
-                File(it, "package.json").exists() && File(it, "bin/omniroute.mjs").exists()
+            // Pemilihan staging yang utuh ada di Rust; Kotlin hanya melaporkan
+            // nama direktori + keberadaan package.json/bin/omniroute.mjs,
+            // lalu melakukan rename-nya di sini.
+            val dirs = modulesDir.listFiles()?.filter { it.isDirectory } ?: emptyList()
+            val encoded = dirs.joinToString("\n") { dir ->
+                val pkg = if (File(dir, "package.json").exists()) 1 else 0
+                val binEntry = if (File(dir, "bin/omniroute.mjs").exists()) 1 else 0
+                "${dir.name}\t$pkg\t$binEntry"
             }
-            if (complete != null) {
+            val completeName = NativeBridge.selectCompleteStaging(encoded)
+            if (completeName.isNotEmpty()) {
+                val complete = File(modulesDir, completeName)
                 val target = File(modulesDir, "omniroute")
                 target.deleteRecursively()
                 if (complete.renameTo(target)) {
@@ -387,14 +393,10 @@ object ProotBootstrap {
             }
         }
 
-        // find the bin entry from package.json
+        // find the bin entry from package.json (parsing JSON ada di Rust)
         check(pkgFile.exists()) { "package.json omniroute tidak ditemukan" }
-        val bin = JSONObject(pkgFile.readText()).optJSONObject("bin")
-        val rel = bin?.let { b ->
-            val names = b.names()!!
-            if (names.length() > 0) b.getString(names.getString(0)) else null
-        } ?: error("bin entry tidak ditemukan")
-        val entry = "/root/node/lib/node_modules/omniroute/" + rel.removePrefix("./")
+        val entry = NativeBridge.packageBinGuestPath(pkgFile.readText())
+        if (entry.isEmpty()) error("bin entry tidak ditemukan")
         check(File(ProotRuntime.nodeRoot(c), entry.removePrefix("/root/node/")).exists()) { "entry js tidak ada: $entry" }
         return entry
     }

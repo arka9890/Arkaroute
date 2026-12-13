@@ -1,7 +1,9 @@
-[target.aarch64-linux-android]
-linker = "C:/Users/Dien/AppData/Local/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android24-clang.cmd"
-ar = "C:/Users/Dien/AppData/Local/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
-
-[target.x86_64-linux-android]
-linker = "C:/Users/Dien/AppData/Local/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android24-clang.cmd"
-ar = "C:/Users/Dien/AppData/Local/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
+# Linker untuk target Android TIDAK di-hardcode di sini: path NDK tiap mesin
+# berbeda (config lama menunjuk path Windows absolut, sehingga build di
+# Linux/GitHub selalu gagal). Set env berikut sebelum `cargo build`, contoh:
+#
+#   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android24-clang
+#   CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/<host>/bin/llvm-ar
+#
+# Di GitHub Actions env ini di-set oleh .github/workflows/build.yml.
+# Di Windows lokal, set nilai yang sama ke clang dari NDK yang terinstal.

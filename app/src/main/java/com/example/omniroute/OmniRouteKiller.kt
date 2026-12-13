@@ -9,13 +9,6 @@ import java.io.File
  * (error "Port ... is already in use by an unknown process").
  */
 object OmniRouteKiller {
-    // penanda kuat di cmdline proses (aman: tidak cocok dengan package app kita)
-    private val STRONG_MARKERS = listOf(
-        "libproot.so",
-        "omniroute.mjs",
-        "node_modules/omniroute",
-        "bin/omniroute",
-    )
 
     /** Daftar PID proses omniroute/proot milik uid app ini. */
     fun findPids(): List<Int> {
@@ -48,11 +41,7 @@ object OmniRouteKiller {
         return killed
     }
 
-    private fun matches(cmd: String): Boolean {
-        // jangan pernah bunyi proses app ini sendiri
-        if (cmd.contains("com.example.omniroute")) return false
-        if (STRONG_MARKERS.any { cmd.contains(it) }) return true
-        // proses yang mengganti title jadi "omniroute (v16.4.2)"
-        return cmd.trimStart().startsWith("omniroute")
-    }
+    // Keputusan pencocokan ada di Rust (rust-core `cmdline_matches_omniroute`);
+    // di sini tersisa hanya pemindaian /proc dan Os.kill.
+    private fun matches(cmd: String): Boolean = NativeBridge.cmdlineMatches(cmd) == 1
 }
