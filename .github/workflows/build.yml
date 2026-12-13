@@ -60,7 +60,9 @@ jobs:
           ls -lh ../app/src/main/jniLibs/arm64-v8a/libomniroute.so
 
       - name: Build APK (debug)
-        run: ./gradlew assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
