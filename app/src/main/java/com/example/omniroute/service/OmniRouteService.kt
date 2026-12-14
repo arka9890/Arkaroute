@@ -15,6 +15,7 @@ import com.example.omniroute.AppLog
 import com.example.omniroute.MainActivity
 import com.example.omniroute.NativeBridge
 import com.example.omniroute.OmniRouteKiller
+import com.example.omniroute.OpenCodeEngine
 import com.example.omniroute.ProotRuntime
 import org.json.JSONObject
 import java.io.File
@@ -43,6 +44,10 @@ class OmniRouteService : Service() {
         val prefs = AppPrefs.snapshot(this)
         acquireWakeLock()
         try {
+            if (prefs.engineMode == "opencode") {
+                startOpenCodeEngine()
+                return
+            }
             if (ProotRuntime.isInstalled(this)) {
                 // proxy Rust (fallback) bisa masih memegang port — lepaskan dulu
                 // supaya engine proot bisa bind port yang sama.
@@ -60,13 +65,60 @@ class OmniRouteService : Service() {
         }
     }
 
+    /**
+     * Mode OpenCode (eksklusif, engine-only): unduh binary bila perlu di
+     * background thread, bunuh sisa proses engine lain milik app ini, lalu
+     * jalankan `opencode serve` di port [OpenCodeEngine.PORT].
+     * Foreground notification dipasang SEGERA karena unduhan bisa lama.
+     */
+    private fun startOpenCodeEngine() {
+        try { NativeBridge.stop() } catch (_: Exception) {}
+        stopProot()
+        startForeground(
+            NOTIFICATION_ID,
+            notification("OpenCode starting", "menyiapkan engine :${OpenCodeEngine.PORT}")
+        )
+        Thread {
+            try {
+                AppLog.log("OPENCODE", "mode OpenCode: memastikan binary opencode v${OpenCodeEngine.VERSION}…")
+                OpenCodeEngine.ensureInstalled(this) { msg -> AppLog.log("OPENCODE", msg) }
+                // Eksklusif: tidak ada engine lain yang boleh hidup bersamaan.
+                val killed = OmniRouteKiller.killAll()
+                if (killed > 0) {
+                    AppLog.log("INFO", "kill: $killed proses engine lama dihentikan (mode eksklusif)")
+                    Thread.sleep(500)
+                }
+                startProotProcess(OpenCodeEngine.serveCommand(this), "opencode", OpenCodeEngine.PORT)
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification("OpenCode online", "opencode serve :${OpenCodeEngine.PORT}")
+                )
+                var ready = false
+                for (i in 0 until 30) {
+                    if (ProotRuntime.probe(OpenCodeEngine.PORT, 500)) { ready = true; break }
+                    Thread.sleep(1000)
+                }
+                AppLog.log(
+                    "INFO",
+                    if (ready) "opencode siap di port ${OpenCodeEngine.PORT}"
+                    else "opencode belum merespons di port ${OpenCodeEngine.PORT} — cek log PROOT di atas"
+                )
+            } catch (e: Exception) {
+                AppLog.error("OPENCODE", "gagal memulai OpenCode: ${e.message}", e)
+            }
+        }.apply { isDaemon = true; name = "opencode-start" }.start()
+    }
+
     private fun startProot(port: Int) {
+        startProotProcess(ProotRuntime.command(this, port), "omniroute", port)
+    }
+
+    private fun startProotProcess(cmd: List<String>, label: String, port: Int) {
         stopProot()
         try {
             if (ProotRuntime.probe(port, 600)) {
                 AppLog.log("WARN", "port $port masih dipakai proses lain — tekan Kill Process, lalu Start lagi")
             }
-            val cmd = ProotRuntime.command(this, port)
             val pb = ProcessBuilder(cmd)
             pb.environment()["PROOT_LOADER"] = ProotRuntime.loaderBinary(this) ?: ""
             pb.environment()["PROOT_TMP_DIR"] = File(filesDir, "proot/tmp").apply { mkdirs() }.absolutePath
@@ -93,7 +145,7 @@ class OmniRouteService : Service() {
                 }
             }.apply { isDaemon = true; start() }
 
-            AppLog.log("INFO", "proot omniroute dimulai pada port $port")
+            AppLog.log("INFO", "proot $label dimulai pada port $port")
         } catch (e: Exception) {
             AppLog.error("PROOT", "gagal memulai proot: ${e.message}", e)
             throw e
@@ -110,6 +162,10 @@ class OmniRouteService : Service() {
         val prefs = AppPrefs.snapshot(this)
         acquireWakeLock()
         try {
+            if (prefs.engineMode == "opencode") {
+                startOpenCodeEngine()
+                return
+            }
             if (ProotRuntime.isInstalled(this)) {
                 stopProot()
                 startProot(prefs.port)
@@ -143,12 +199,12 @@ class OmniRouteService : Service() {
         stopProot()
         try { NativeBridge.stop() } catch (_: Exception) {}
         val killed = OmniRouteKiller.killAll()
-        val port = AppPrefs.snapshot(this).port
+        val port = AppPrefs.snapshot(this).activePort
         Thread.sleep(500)
         val busy = ProotRuntime.probe(port, 800)
         AppLog.log(
             "INFO",
-            "kill: $killed proses omniroute dihentikan • port $port ${if (busy) "MASIH TERPAKAI" else "sekarang bebas"}"
+            "kill: $killed proses engine dihentikan • port $port ${if (busy) "MASIH TERPAKAI" else "sekarang bebas"}"
         )
         wakeLock?.release()
         wakeLock = null

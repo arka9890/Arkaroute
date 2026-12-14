@@ -110,9 +110,14 @@ private fun OmniRouteApp() {
     LaunchedEffect(Unit) {
         while (true) {
             delay(1200)
-            if (ProotRuntime.isInstalled(context)) {
-                val online = withContext(Dispatchers.IO) { ProotRuntime.probe(prefs.port) }
-                statusText = if (online) "{\"status\":\"online\",\"port\":${prefs.port},\"engine\":\"omniroute-proot\"}" else "{\"status\":\"standby\",\"port\":${prefs.port},\"engine\":\"omniroute-proot\"}"
+            val snap = AppPrefs.snapshot(context)
+            if (snap.engineMode == "opencode") {
+                val online = withContext(Dispatchers.IO) { ProotRuntime.probe(OpenCodeEngine.PORT) }
+                val st = if (online) "online" else "standby"
+                statusText = "{\"status\":\"$st\",\"port\":${OpenCodeEngine.PORT},\"engine\":\"opencode-proot\"}"
+            } else if (ProotRuntime.isInstalled(context)) {
+                val online = withContext(Dispatchers.IO) { ProotRuntime.probe(snap.port) }
+                statusText = if (online) "{\"status\":\"online\",\"port\":${snap.port},\"engine\":\"omniroute-proot\"}" else "{\"status\":\"standby\",\"port\":${snap.port},\"engine\":\"omniroute-proot\"}"
             } else {
                 statusText = NativeBridge.statusJson()
             }
@@ -174,6 +179,7 @@ private fun HeaderStrip(background: Color, status: String, prefs: AppPrefs.Snaps
     val json = runCatching { JSONObject(status) }.getOrDefault(JSONObject())
     val online = json.optString("status") == "online"
     val uptime = json.optLong("uptime_secs")
+    val displayPort = prefs.activePort
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -199,7 +205,7 @@ private fun HeaderStrip(background: Color, status: String, prefs: AppPrefs.Snaps
                     StatusDot(online = online, palette = palette)
                 }
                 Text(
-                    if (online) "${context.str("header_online")}${prefs.port}\n" else "${context.str("header_standby")}${prefs.port}\n",
+                    if (online) "${context.str("header_online")}$displayPort\n" else "${context.str("header_standby")}$displayPort\n",
                     color = palette.textLo, fontSize = 12.sp
                 )
             }
@@ -281,7 +287,7 @@ private fun ServiceTab(
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (!engineReady) {
+        if (!engineReady && prefs.engineMode != "opencode") {
             ClayCard(modifier = Modifier.fillMaxWidth(), palette = palette) {
                 Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(context.str("engine_not_installed"), color = palette.textHi, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
@@ -301,16 +307,44 @@ private fun ServiceTab(
 
         ClayCard(modifier = Modifier.fillMaxWidth(), palette = palette) {
             Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(context.str("engine_mode"), color = palette.gold, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, letterSpacing = 1.2.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ActionButton(
+                        label = "OmniRoute :${prefs.port}",
+                        modifier = Modifier.weight(1f),
+                        primary = prefs.engineMode != "opencode",
+                        onClick = {
+                            AppPrefs.setEngineMode(context, "omniroute")
+                            AppLog.log("INFO", "engine dipilih: OmniRoute")
+                            onUpdatePrefs()
+                        },
+                        palette = palette,
+                        context = context,
+                    )
+                    ActionButton(
+                        label = "OpenCode :${OpenCodeEngine.PORT}",
+                        modifier = Modifier.weight(1f),
+                        primary = prefs.engineMode == "opencode",
+                        onClick = {
+                            AppPrefs.setEngineMode(context, "opencode")
+                            AppLog.log("INFO", "engine dipilih: OpenCode (engine-only, tanpa UI chat)")
+                            onUpdatePrefs()
+                        },
+                        palette = palette,
+                        context = context,
+                    )
+                }
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column {
-                        Text("PRoot: " + if (online) context.str("status_online") else context.str("status_stopped"), color = palette.textHi, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
-                        Text("${context.str("gateway")}${prefs.port}", color = palette.textLo, fontSize = 12.sp)
+                        Text((if (prefs.engineMode == "opencode") "OpenCode: " else "PRoot: ") + if (online) context.str("status_online") else context.str("status_stopped"), color = palette.textHi, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
+                        Text("${context.str("gateway")}${prefs.activePort}", color = palette.textLo, fontSize = 12.sp)
                     }
                     Spacer(Modifier.weight(1f))
                     StreamBadge(online = online, palette = palette, context = context)
                 }
 
-                GridTelemetry(uptime = uptime, hits = hits, inflight = inflight, port = prefs.port, arch = "aarch64", palette = palette, context = context)
+                GridTelemetry(uptime = uptime, hits = hits, inflight = inflight, port = prefs.activePort, arch = "aarch64", palette = palette, context = context)
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ActionButton(
@@ -383,7 +417,7 @@ private fun ServiceTab(
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(context.str("system_paths"), color = palette.textHi, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Spacer(Modifier.height(8.dp))
-                PathRow(context.str("path_gateway"), "http://127.0.0.1:${prefs.port}", palette = palette, context = context)
+                PathRow(context.str("path_gateway"), "http://127.0.0.1:${prefs.activePort}", palette = palette, context = context)
                 PathRow(context.str("path_rootfs"), "/data/data/com.example.omniroute/files/proot/rootfs", palette = palette, context = context)
                 PathRow(context.str("path_arch"), "aarch64", palette = palette, context = context)
                 PathRow(context.str("path_upstream"), prefs.upstream, palette = palette, context = context)

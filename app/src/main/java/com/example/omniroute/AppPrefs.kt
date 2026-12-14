@@ -11,6 +11,8 @@ object AppPrefs {
     private const val LANGUAGE = "language"
     private const val AUTO_START = "auto_start"
     private const val BATTERY_EXEMPT = "battery_exempt"
+    private const val ENGINE_MODE = "engine_mode"
+    private const val OPENCODE_PASSWORD = "opencode_password"
 
     data class Snapshot(
         val port: Int,
@@ -20,7 +22,13 @@ object AppPrefs {
         val language: String,
         val autoStart: Boolean,
         val batteryExempt: Boolean,
-    )
+        /** "omniroute" (default) atau "opencode" — eksklusif, dipilih user. */
+        val engineMode: String = "omniroute",
+        val opencodePassword: String = "",
+    ) {
+        /** Port yang sedang relevan dengan mode terpilih. */
+        val activePort: Int get() = if (engineMode == "opencode") OpenCodeEngine.PORT else port
+    }
 
     fun snapshot(context: Context): Snapshot {
         val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -32,6 +40,8 @@ object AppPrefs {
             language = p.getString(LANGUAGE, "id") ?: "id",
             autoStart = p.getBoolean(AUTO_START, true),
             batteryExempt = p.getBoolean(BATTERY_EXEMPT, false),
+            engineMode = if (p.getString(ENGINE_MODE, "omniroute") == "opencode") "opencode" else "omniroute",
+            opencodePassword = p.getString(OPENCODE_PASSWORD, "") ?: "",
         )
     }
 
@@ -42,6 +52,9 @@ object AppPrefs {
     fun setLanguage(context: Context, language: String) = edit(context) { it.putString(LANGUAGE, language) }
     fun setAutoStart(context: Context, enabled: Boolean) = edit(context) { it.putBoolean(AUTO_START, enabled) }
     fun setBatteryExempt(context: Context, enabled: Boolean) = edit(context) { it.putBoolean(BATTERY_EXEMPT, enabled) }
+    fun setEngineMode(context: Context, mode: String) =
+        edit(context) { it.putString(ENGINE_MODE, if (mode == "opencode") "opencode" else "omniroute") }
+    fun setOpencodePassword(context: Context, password: String) = edit(context) { it.putString(OPENCODE_PASSWORD, password) }
 
     fun reset(context: Context) {
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
